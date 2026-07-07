@@ -1,0 +1,22 @@
+# 构建产物
+build/
+dist/
+*.pkg
+*.exe
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.spec
+
+# 缓存
+cache/
+
+# 上传/输出目录
+uploads/
+outputs/
+
+# IDE
+.vscode/
+.idea/
