@@ -26,6 +26,7 @@ App.register('/analysis', (container) => {
                 <div class="tab" data-tab="trend">趋势分析</div>
                 <div class="tab" data-tab="comparison">对比分析</div>
                 <div class="tab" data-tab="correlation">相关性分析</div>
+                <div class="tab" data-tab="cross" style="color:var(--primary);font-weight:600;">🎯 个性化分析</div>
             </div>
 
             <div id="analysis-config"></div>
@@ -177,6 +178,65 @@ function renderAnalysisConfig(tab) {
                     </select>
                 </div>
                 <button class="btn btn-primary" onclick="runCorrelation()">运行相关性分析</button>`;
+            break;
+
+        case 'cross':
+            // 加载列元数据以区分数值/非数值列
+            loadColumnMetadata().then(colMeta => {
+                const dimCols = colMeta.filter(c => !c.is_date);   // 所有非日期列可选为维度
+                const numCols2 = colMeta.filter(c => c.is_numeric); // 仅数值列可选为目标值
+
+                configDiv.innerHTML = `
+                    <div class="card" style="background:#f0f7ff;border-left:3px solid var(--primary);margin-bottom:12px;">
+                        <p class="text-sm" style="margin:0;">💡 <strong>使用说明：</strong>选择 1~3 个维度列进行分组，选择 1 个数值列作为分析目标，系统将自动计算聚合结果并生成对比图表。</p>
+                    </div>
+                    <div class="flex-row" style="gap:24px;">
+                        <div class="form-group" style="flex:1;">
+                            <label class="form-label">📊 维度列（分组依据，可多选 1~3 个）</label>
+                            <div id="cross-dim-cols" class="flex-row" style="flex-wrap:wrap;gap:6px;max-height:200px;overflow-y:auto;padding:8px;border:1px solid var(--border);border-radius:6px;">
+                                ${dimCols.map(c => `<label class="text-sm" style="display:block;padding:3px 0;"><input type="checkbox" value="${Utils.escapeHtml(c.name)}" class="cross-dim-cb"> ${Utils.escapeHtml(c.name)} <span class="text-muted">(${c.unique_count} 个不同值)</span></label>`).join('')}
+                            </div>
+                            <p id="cross-dim-hint" class="text-sm text-muted mt-4">已选 0 个维度（请选 1~3 个）</p>
+                        </div>
+                        <div class="form-group" style="flex:1;">
+                            <div class="form-group">
+                                <label class="form-label">🎯 目标值列</label>
+                                <select class="form-select" id="cross-value-col">
+                                    <option value="">-- 选择数值列 --</option>
+                                    ${numCols2.map(c => `<option value="${Utils.escapeHtml(c.name)}">${Utils.escapeHtml(c.name)}（空值: ${c.null_pct}%）</option>`).join('')}
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label class="form-label">📐 聚合方式</label>
+                                <select class="form-select" id="cross-agg-func">
+                                    <option value="sum">求和 (SUM)</option>
+                                    <option value="mean">平均值 (AVG)</option>
+                                    <option value="count">计数 (COUNT)</option>
+                                    <option value="max">最大值 (MAX)</option>
+                                    <option value="min">最小值 (MIN)</option>
+                                    <option value="median">中位数 (MEDIAN)</option>
+                                    <option value="std">标准差 (STD)</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label class="form-label">📈 图表类型</label>
+                                <select class="form-select" id="cross-chart-type">
+                                    <option value="bar">柱状图（纵向）</option>
+                                    <option value="horizontal_bar">柱状图（横向）</option>
+                                    <option value="pie">饼图</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">展示前 <span id="cross-topn-label">20</span> 组</label>
+                        <input type="range" class="form-range" id="cross-top-n" min="5" max="50" value="20" step="5" style="width:100%;">
+                    </div>
+                    <button class="btn btn-primary" id="btn-cross-run" style="font-size:15px;padding:10px 32px;">🚀 开始个性化分析</button>`;
+
+                // 绑定事件
+                setupCrossAnalysisEvents();
+            });
             break;
     }
 
@@ -386,4 +446,169 @@ function showLoading(id) {
 }
 function showError(id, msg) {
     document.getElementById(id).innerHTML = `<p class="text-danger">❌ ${Utils.escapeHtml(msg)}</p>`;
+}
+
+// ========== 个性化分析 ==========
+
+let _colMetadataCache = null;
+
+async function loadColumnMetadata() {
+    if (_colMetadataCache) return _colMetadataCache;
+    try {
+        const res = await API.get(`/api/import/datasets/${_currentDatasetId}/columns`);
+        if (!res.success) throw new Error(res.error);
+        _colMetadataCache = res.data.columns;
+        return _colMetadataCache;
+    } catch (e) {
+        Toast.error('加载列信息失败: ' + e.message);
+        // fallback: 全部当作维度列
+        return _currentColumns.map(c => ({ name: c, is_numeric: true, is_date: false, unique_count: 0, null_pct: 0 }));
+    }
+}
+
+function setupCrossAnalysisEvents() {
+    // 维度选择计数
+    const cbs = document.querySelectorAll('.cross-dim-cb');
+    cbs.forEach(cb => {
+        cb.addEventListener('change', () => {
+            const checked = [...document.querySelectorAll('.cross-dim-cb:checked')];
+            const hint = document.getElementById('cross-dim-hint');
+            if (hint) {
+                hint.textContent = `已选 ${checked.length} 个维度（请选 1~3 个）`;
+                hint.style.color = checked.length >= 1 && checked.length <= 3 ? 'var(--success)' : 'var(--danger)';
+            }
+            // 超过3个自动取消最早的
+            if (checked.length > 3) {
+                checked[0].checked = false;
+            }
+        });
+    });
+
+    // Top N 滑块
+    const slider = document.getElementById('cross-top-n');
+    if (slider) {
+        slider.addEventListener('input', () => {
+            const label = document.getElementById('cross-topn-label');
+            if (label) label.textContent = slider.value;
+        });
+    }
+
+    // 运行按钮
+    const btn = document.getElementById('btn-cross-run');
+    if (btn) {
+        btn.addEventListener('click', runCrossAnalyze);
+    }
+}
+
+async function runCrossAnalyze() {
+    const dimCbs = [...document.querySelectorAll('.cross-dim-cb:checked')];
+    const groupByCols = dimCbs.map(cb => cb.value);
+
+    if (groupByCols.length === 0) {
+        Toast.warning('请至少选择 1 个维度列');
+        return;
+    }
+
+    const valueCol = document.getElementById('cross-value-col').value;
+    if (!valueCol) {
+        Toast.warning('请选择目标值列');
+        return;
+    }
+
+    const aggFunc = document.getElementById('cross-agg-func').value;
+    const chartType = document.getElementById('cross-chart-type').value;
+    const topN = parseInt(document.getElementById('cross-top-n').value) || 20;
+
+    showLoading('analysis-result');
+    const btn = document.getElementById('btn-cross-run');
+    btn.disabled = true;
+    btn.textContent = '⏳ 分析中...';
+
+    try {
+        const res = await API.post('/api/analysis/cross-analyze', {
+            dataset_id: _currentDatasetId,
+            group_by_cols: groupByCols,
+            value_col: valueCol,
+            agg_func: aggFunc,
+            chart_type: chartType,
+            top_n: topN,
+        });
+        if (!res.success) throw new Error(res.error);
+
+        renderCrossResult(res.data, groupByCols, valueCol, aggFunc);
+        loadSessions();
+    } catch (e) {
+        showError('analysis-result', e.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = '🚀 开始个性化分析';
+    }
+}
+
+function renderCrossResult(data, groupByCols, valueCol, aggFunc) {
+    const div = document.getElementById('analysis-result');
+    const ss = data.stats_summary;
+
+    let html = `<h3 class="mb-8">🎯 个性化分析结果</h3>`;
+
+    // 分析参数
+    html += `<div class="text-sm text-muted mb-12">
+        维度: <strong>${groupByCols.map(c => Utils.escapeHtml(c)).join('、')}</strong> |
+        目标: <strong>${Utils.escapeHtml(valueCol)}</strong> |
+        聚合: <strong>${aggFunc}</strong> |
+        展示 ${ss.groups_shown}/${ss.total_groups} 组
+    </div>`;
+
+    // 统计摘要卡片
+    html += `<div class="card"><div class="card-title">📋 统计摘要</div>
+        <div class="stats-grid" style="margin-top:8px;">
+            <div class="stat-card"><div class="stat-value">${ss.total.toLocaleString()}</div><div class="stat-label">总计</div></div>
+            <div class="stat-card"><div class="stat-value">${ss.avg_per_group.toLocaleString()}</div><div class="stat-label">组均值</div></div>
+            <div class="stat-card"><div class="stat-value">${ss.median.toLocaleString()}</div><div class="stat-label">中位数</div></div>
+            <div class="stat-card"><div class="stat-value">${ss.max.toLocaleString()}</div><div class="stat-label">最大值</div></div>
+            <div class="stat-card"><div class="stat-value">${ss.min.toLocaleString()}</div><div class="stat-label">最小值</div></div>
+            ${ss.std !== undefined ? `<div class="stat-card"><div class="stat-value">${ss.std.toLocaleString()}</div><div class="stat-label">标准差</div></div>` : ''}
+        </div>`;
+
+    // 极值组信息
+    html += `<div style="margin-top:12px;display:flex;gap:24px;">
+        <div class="text-sm"><span style="color:var(--success);">▲ 最高组：</span><strong>${ss.max_group.label}</strong> = ${ss.max_group.value.toLocaleString()}</div>
+        <div class="text-sm"><span style="color:var(--danger);">▼ 最低组：</span><strong>${ss.min_group.label}</strong> = ${ss.min_group.value.toLocaleString()}</div>
+    </div>`;
+
+    // Top3 占比
+    if (ss.top3_pct !== undefined) {
+        html += `<div style="margin-top:10px;"><p class="text-sm"><strong>前3组占比：</strong><span style="color:var(--warning);font-size:16px;">${ss.top3_pct}%</span></p>`;
+        html += ss.top3_groups.map(g => `<span class="text-sm text-muted">${Utils.escapeHtml(g.label)}: ${g.pct}%</span>`).join(' &nbsp;|&nbsp; ');
+        html += `</div>`;
+    }
+    html += `</div>`;
+
+    // 数据表格
+    if (data.result_table && data.result_table.rows.length > 0) {
+        const rcols = data.result_table.columns.map(c => {
+            if (c === data.result_table.columns[data.result_table.columns.length - 1]) {
+                return `${c} <span class="badge badge-info" style="font-size:10px;">${aggFunc}</span>`;
+            }
+            return c;
+        });
+        const rrows = data.result_table.rows;
+        html += `<div class="card" style="margin-top:12px;">
+            <div class="card-title">📊 数据明细</div>
+            ${Utils.buildTable(rcols, rrows, { maxRows: 50 })}
+        </div>`;
+    }
+
+    // 图表
+    if (data.chart_path) {
+        html += `<div class="card" style="margin-top:12px;">
+            <div class="card-title">📈 可视化对比</div>
+            <div style="text-align:center;overflow-x:auto;">
+                <img src="/cache/${data.chart_path.replace(/\\\\/g, '/').split('/').pop()}" style="max-width:100%;border-radius:4px;" alt="分析图表" onerror="this.parentElement.innerHTML='<p class=\\'text-muted\\'>图表加载失败</p>'">
+            </div>
+            <div class="text-sm text-muted mt-4">💡 提示：图表保存在本地缓存目录，重启后可能被清理</div>
+        </div>`;
+    }
+
+    div.innerHTML = html;
 }

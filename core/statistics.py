@@ -318,7 +318,139 @@ class StatisticsEngine:
 
         return result
 
-    # ===== 5. 自定义报表管道 =====
+    # ===== 5. 多维度交叉分析 =====
+
+    def cross_analyze(self, df, group_by_cols, value_col, agg_func='sum', top_n=20):
+        """
+        多维度交叉分析：按用户选择的维度分组，对目标值进行聚合计算
+
+        Args:
+            df: DataFrame
+            group_by_cols: 分组维度列列表，如 ['区域', '产品类别']
+            value_col: 目标数值列，如 '销售额'
+            agg_func: 聚合函数 (sum/mean/count/max/min/median/std/var)
+            top_n: 只展示前 N 组（按聚合值降序）
+
+        Returns:
+            dict: {
+                result_table: { columns, rows },   # 分组结果表
+                stats_summary: { total, avg, max_group, min_group, ... },  # 统计摘要
+                group_count: 分组数量,
+            }
+        """
+        import numpy as np
+
+        # 验证列存在
+        missing_cols = [c for c in group_by_cols if c not in df.columns]
+        if missing_cols:
+            return {'error': f'维度列不存在: {", ".join(missing_cols)}'}
+        if value_col not in df.columns:
+            return {'error': f'数值列 "{value_col}" 不存在'}
+
+        # 聚合函数映射
+        agg_funcs = {
+            'sum': 'sum',
+            'mean': 'mean',
+            'avg': 'mean',
+            'count': 'count',
+            'max': 'max',
+            'min': 'min',
+            'median': 'median',
+            'std': 'std',
+            'var': 'var',
+        }
+
+        if agg_func not in agg_funcs:
+            return {'error': f'不支持的聚合函数: {agg_func}，可选: {", ".join(agg_funcs.keys())}'}
+
+        np_func = agg_funcs[agg_func]
+
+        # 去除分析列的空值
+        all_cols = group_by_cols + [value_col]
+        clean_df = df[all_cols].dropna()
+
+        if len(clean_df) == 0:
+            return {'error': '去除空值后无有效数据'}
+
+        # 执行分组聚合
+        grouped = clean_df.groupby(group_by_cols, dropna=False).agg({value_col: np_func})
+        grouped.columns = [f'{agg_func}_{value_col}']
+
+        # 排序（降序）
+        grouped = grouped.sort_values(f'{agg_func}_{value_col}', ascending=False)
+
+        result_col_name = grouped.columns[0]
+        total_groups = len(grouped)
+
+        # 只保留 top_n 组
+        if top_n and total_groups > top_n:
+            grouped = grouped.head(top_n)
+
+        # 转换为前端友好格式
+        grouped_reset = grouped.reset_index()
+
+        # 结果表
+        result_columns = group_by_cols + [result_col_name]
+        result_rows = []
+        for _, row in grouped_reset.iterrows():
+            result_rows.append([
+                row[c] if isinstance(row[c], (int, float, str, bool)) else str(row[c])
+                for c in result_columns
+            ])
+
+        # 统计摘要
+        agg_values = grouped[result_col_name]
+        stats_summary = {
+            'groups_shown': len(grouped),
+            'total_groups': total_groups,
+            'total': round(float(agg_values.sum()), 4),
+            'avg_per_group': round(float(agg_values.mean()), 4),
+            'median': round(float(agg_values.median()), 4),
+            'max': round(float(agg_values.max()), 4),
+            'min': round(float(agg_values.min()), 4),
+            'std': round(float(agg_values.std(ddof=0)), 4) if len(agg_values) > 1 else 0,
+        }
+
+        # 极值组
+        max_idx = agg_values.idxmax()
+        min_idx = agg_values.idxmin()
+        if isinstance(max_idx, tuple):
+            max_label = '-'.join(str(i) for i in max_idx)
+            min_label = '-'.join(str(i) for i in min_idx)
+        else:
+            max_label = str(max_idx)
+            min_label = str(min_idx)
+
+        stats_summary['max_group'] = {
+            'label': max_label,
+            'value': round(float(agg_values.max()), 4),
+        }
+        stats_summary['min_group'] = {
+            'label': min_label,
+            'value': round(float(agg_values.min()), 4),
+        }
+
+        # 占比
+        if agg_func in ('sum', 'count'):
+            total_all = agg_values.sum()
+            top3 = agg_values.head(3)
+            stats_summary['top3_pct'] = round(float(top3.sum() / total_all * 100), 1) if total_all > 0 else 0
+            stats_summary['top3_groups'] = [
+                {'label': str(idx) if not isinstance(idx, tuple) else '-'.join(str(i) for i in idx),
+                 'pct': round(float(v / total_all * 100), 1)}
+                for idx, v in top3.items()
+            ]
+
+        return {
+            'result_table': {
+                'columns': result_columns,
+                'rows': result_rows,
+            },
+            'stats_summary': stats_summary,
+            'group_count': len(grouped),
+        }
+
+    # ===== 6. 自定义报表管道 =====
 
     def execute_pipeline(self, df, operations):
         """

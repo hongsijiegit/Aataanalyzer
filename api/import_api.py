@@ -118,6 +118,46 @@ def get_dataset(dataset_id):
         conn.close()
 
 
+@import_bp.route('/datasets/<int:dataset_id>/columns', methods=['GET'])
+def get_dataset_columns(dataset_id):
+    """获取数据集的列信息（含数据类型）"""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM imported_datasets WHERE id = ?", (dataset_id,)
+        ).fetchone()
+        if not row:
+            return jsonify({'success': False, 'error': '数据集不存在'}), 404
+
+        import pandas as pd
+        df = pd.read_sql_query(f"SELECT * FROM \"{row['table_name']}\"", conn)
+
+        columns_info = []
+        for col in df.columns:
+            dtype = str(df[col].dtype)
+            col_info = {
+                'name': col,
+                'dtype': dtype,
+                'is_numeric': bool(df[col].dtype in ('float64', 'int64', 'float32', 'int32')),
+                'is_date': bool('datetime' in dtype.lower()),
+                'null_count': int(df[col].isnull().sum()),
+                'null_pct': round(float(df[col].isnull().sum() / len(df) * 100), 2),
+                'unique_count': int(df[col].nunique()),
+                'sample_values': [str(v) for v in df[col].dropna().head(5).tolist()],
+            }
+            columns_info.append(col_info)
+
+        return jsonify({'success': True, 'data': {
+            'columns': columns_info,
+            'total_rows': len(df),
+            'total_cols': len(df.columns),
+        }})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
 @import_bp.route('/datasets/<int:dataset_id>/data', methods=['GET'])
 def get_dataset_data(dataset_id):
     """获取数据集完整数据（分页）"""

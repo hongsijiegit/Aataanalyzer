@@ -51,6 +51,11 @@ def create_app() -> Flask:
     def index():
         return send_from_directory(app.static_folder, 'index.html')
 
+    @app.route('/cache/<path:filename>')
+    def serve_cache(filename):
+        """提供缓存文件（图表图片等）"""
+        return send_from_directory(CACHE_DIR, filename)
+
     # ---- 错误处理 ----
     @app.errorhandler(413)
     def too_large(e):

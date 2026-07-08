@@ -60,6 +60,10 @@ class Visualizer:
         """柱状图"""
         return self._render_chart('bar', data, config)
 
+    def barh_chart(self, data, config):
+        """横向柱状图"""
+        return self._render_chart('barh', data, config)
+
     def line_chart(self, data, config):
         """折线图"""
         return self._render_chart('line', data, config)
@@ -113,6 +117,8 @@ class Visualizer:
         try:
             if chart_type == 'bar':
                 self._draw_bar(ax, data, config)
+            elif chart_type == 'barh':
+                self._draw_barh(ax, data, config)
             elif chart_type == 'line':
                 self._draw_line(ax, data, config)
             elif chart_type == 'scatter':
@@ -166,6 +172,18 @@ class Visualizer:
                 if isinstance(values, list):
                     ax.bar(range(len(values)), values, label=label, alpha=0.85)
             ax.legend()
+
+    def _draw_barh(self, ax, data, config):
+        """绘制横向柱状图"""
+        y_labels = data.get('x', [])  # x 数据用作 y 轴标签
+        values = data.get('y', [])
+
+        if isinstance(y_labels, list) and isinstance(values, list) and len(y_labels) == len(values):
+            colors = plt.cm.viridis(np.linspace(0.2, 0.8, len(values)))
+            ax.barh(range(len(values)), values, color=colors, alpha=0.85, edgecolor='white')
+            ax.set_yticks(range(len(values)))
+            ax.set_yticklabels(y_labels, fontsize=9)
+            ax.invert_yaxis()  # 最大值在最上方
 
     def _draw_line(self, ax, data, config):
         """绘制折线图"""
